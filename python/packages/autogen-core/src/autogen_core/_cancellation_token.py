@@ -1,5 +1,5 @@
 import threading
-from asyncio import Future
+from asyncio import Future, get_running_loop
 from typing import Any, Callable, List
 
 
@@ -34,13 +34,17 @@ class CancellationToken:
 
     def link_future(self, future: Future[Any]) -> Future[Any]:
         """Link a pending async call to a token to allow its cancellation"""
-        with self._lock:
-            if self._cancelled:
+        loop = future.get_loop()
+
+        def _cancel() -> None:
+            try:
+                running_loop = get_running_loop()
+            except RuntimeError:
+                running_loop = None
+            if running_loop is loop:
                 future.cancel()
             else:
+                loop.call_soon_threadsafe(future.cancel)
 
-                def _cancel() -> None:
-                    future.cancel()
-
-                self._callbacks.append(_cancel)
+        self.add_callback(_cancel)
         return future

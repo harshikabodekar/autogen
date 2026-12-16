@@ -158,3 +158,44 @@ async def test_nested_cancellation_inner_called() -> None:
     long_running_agent = await runtime.try_get_underlying_agent_instance(long_running_id, type=LongRunningAgent)
     assert long_running_agent.called
     assert long_running_agent.cancelled
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_before_link", [False, True])
+async def test_linked_future_cancellation_from_worker_thread(cancel_before_link: bool) -> None:
+    loop = asyncio.get_running_loop()
+    was_debug = loop.get_debug()
+    loop.set_debug(True)
+    try:
+        token = CancellationToken()
+        future: asyncio.Future[None] = loop.create_future()
+        notified = asyncio.Event()
+        callback_calls = 0
+
+        def on_done(_: asyncio.Future[None]) -> None:
+            nonlocal callback_calls
+            callback_calls += 1
+            notified.set()
+
+        future.add_done_callback(on_done)
+        if cancel_before_link:
+            token.cancel()
+            await asyncio.to_thread(token.link_future, future)
+        else:
+            token.link_future(future)
+            await asyncio.to_thread(token.cancel)
+
+        await asyncio.wait_for(notified.wait(), timeout=2)
+        assert future.cancelled()
+        assert callback_calls == 1
+    finally:
+        loop.set_debug(was_debug)
+
+
+@pytest.mark.asyncio
+async def test_linked_future_cancellation_on_owner_loop_is_immediate() -> None:
+    future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    token = CancellationToken()
+    token.link_future(future)
+    token.cancel()
+    assert future.cancelled()
